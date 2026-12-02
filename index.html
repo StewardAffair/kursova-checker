@@ -1,0 +1,196 @@
+<!DOCTYPE html>
+<html lang="uk">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Перевірка оформлення курсової роботи</title>
+<style>
+  :root { --fg:#1d1d1f; --muted:#6b6b70; --line:#e3e3e6; --bg:#fafafa; --err:#b3261e; --warn:#8a5a00; --ok:#1e6b3a; --acc:#2b4fbf; }
+  * { box-sizing: border-box; }
+  body { margin:0; font:16px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; color:var(--fg); background:var(--bg); }
+  main { max-width: 860px; margin: 0 auto; padding: 32px 20px 64px; }
+  h1 { font-size: 26px; margin: 0 0 4px; }
+  .sub { color: var(--muted); margin: 0 0 24px; }
+  .card { background:#fff; border:1px solid var(--line); border-radius:12px; padding:20px; margin-bottom:18px; }
+  label { display:block; font-weight:600; margin: 0 0 6px; }
+  .row { display:grid; grid-template-columns: 2fr 1fr; gap:12px; margin-bottom:14px; }
+  input[type=text] { width:100%; padding:10px 12px; border:1px solid var(--line); border-radius:8px; font:inherit; }
+  .drop { border:2px dashed var(--line); border-radius:10px; padding:22px; text-align:center; color:var(--muted); cursor:pointer; }
+  .drop.has { border-color: var(--acc); color: var(--fg); }
+  .consent { font-size: 14px; color: var(--muted); margin: 14px 0; display:flex; gap:8px; align-items:flex-start; }
+  button { font:inherit; font-weight:600; padding:11px 20px; border-radius:8px; border:0; background:var(--acc); color:#fff; cursor:pointer; }
+  button:disabled { opacity:.5; cursor:default; }
+  button.secondary { background:#fff; color:var(--acc); border:1px solid var(--acc); }
+  #status { margin-top:12px; color: var(--muted); min-height: 24px; }
+  .counts { display:flex; gap:12px; margin-bottom: 12px; }
+  .pill { padding:6px 12px; border-radius:999px; font-weight:600; font-size:14px; }
+  .pill.err { background:#fbe9e7; color:var(--err); } .pill.warn { background:#fff4e0; color:var(--warn); }
+  h2 { font-size: 19px; margin: 22px 0 8px; }
+  h3 { font-size: 16px; margin: 16px 0 6px; color: var(--muted); }
+  ul { margin: 0; padding-left: 20px; } li { margin: 6px 0; }
+  .sev-err { color: var(--err); font-weight: 600; } .sev-warn { color: var(--warn); font-weight: 600; }
+  .where { color: var(--muted); font-size: 14px; }
+  .rule { color: var(--muted); font-size: 13px; }
+  .manual li { list-style: "☐  "; }
+  .hidden { display:none; }
+  footer { color: var(--muted); font-size: 13px; margin-top: 28px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Перевірка оформлення курсової роботи</h1>
+  <p class="sub">ОК «Спеціалізація з програмування» · за методичними вказівками ЦК та ДСТУ 3008:2015 / 8302:2015</p>
+
+  <div class="card">
+    <div class="row">
+      <div><label for="name">ПІБ <span class="rule">(за бажанням)</span></label><input id="name" type="text" autocomplete="name"></div>
+      <div><label for="group">Група <span class="rule">(за бажанням)</span></label><input id="group" type="text" placeholder="напр. 22ПР1"></div>
+    </div>
+    <label>Пояснювальна записка (.docx)</label>
+    <div class="drop" id="drop">Перетягніть файл сюди або натисніть, щоб вибрати</div>
+    <input id="file" type="file" accept=".docx" class="hidden">
+    <div class="consent">
+      <input id="consent" type="checkbox" checked>
+      <label for="consent" style="font-weight:400;margin:0">Файл і результат перевірки зберігаються у викладача, щоб звіряти точність автоматичної перевірки. Перевірка оформлення не впливає на оцінку.</label>
+    </div>
+    <button id="run" disabled>Перевірити</button>
+    <div id="status">Завантаження перевірки…</div>
+  </div>
+
+  <div class="card hidden" id="result">
+    <div class="counts"><span class="pill err" id="nerr"></span><span class="pill warn" id="nwarn"></span></div>
+    <button class="secondary" id="dl">Завантажити файл з коментарями (.docx)</button>
+    <div id="out"></div>
+    <h2>Що перевірити вручну</h2>
+    <ul class="manual">
+      <li>Титульний аркуш і завдання — за зразками з методички (ЦК, тема, група, керівник, рік, дати).</li>
+      <li>Номери сторінок у змісті збігаються з фактичними.</li>
+      <li>Немає заголовків унизу сторінки; рисунок і підпис — на одній сторінці.</li>
+      <li>Скріншоти читабельні, однакового масштабу.</li>
+      <li>Таблиця, що переходить на іншу сторінку, має «Продовження таблиці…».</li>
+      <li>У додатку — повний код проєкту, а не повтор фрагментів.</li>
+    </ul>
+  </div>
+
+  <footer>Перевірка виконується у вашому браузері. Автоматична перевірка може помилятися — остаточне рішення за викладачем.</footer>
+</main>
+
+<script src="https://cdn.jsdelivr.net/pyodide/v0.27.2/full/pyodide.js"></script>
+<script>
+// ====== НАЛАШТУВАННЯ: адреса веб-застосунку Google Apps Script (див. README) ======
+const LOG_URL = "https://script.google.com/a/macros/onu.edu.ua/s/AKfycbyovcqEg8PNMABvlHexY0hHchDokV5IAcFhEpRo3eGzVAq2gNr3HIAgW8sCzcYLg_XqZQ/exec";   // напр. "https://script.google.com/macros/s/AKfy.../exec"
+// =====================================================================================
+
+const $ = id => document.getElementById(id);
+let py = null, file = null, annotated = null;
+
+function esc(s) { return String(s).replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c])); }
+function sev(s) { return s === "ПОМИЛКА" ? `<span class="sev-err">${s}</span>` : `<span class="sev-warn">${s}</span>`; }
+
+async function init() {
+  try {
+    py = await loadPyodide();
+    await py.loadPackage(["lxml", "micropip", "typing-extensions"]);
+    await py.runPythonAsync(`import micropip\nawait micropip.install("python-docx==1.2.0")`);
+    const src = await (await fetch("check_coursework.py", {cache: "no-cache"})).text();
+    py.FS.writeFile("/home/pyodide/check_coursework.py", src);
+    py.runPython(`import sys; sys.path.insert(0, "/home/pyodide")\nimport check_coursework`);
+    $("status").textContent = "Готово. Виберіть файл .docx.";
+    update();
+  } catch (e) {
+    $("status").textContent = "Не вдалося завантажити перевірку: " + e;
+  }
+}
+
+function update() { $("run").disabled = !(py && file); }
+
+$("drop").onclick = () => $("file").click();
+$("drop").ondragover = e => { e.preventDefault(); };
+$("drop").ondrop = e => { e.preventDefault(); setFile(e.dataTransfer.files[0]); };
+$("file").onchange = e => setFile(e.target.files[0]);
+function setFile(f) {
+  if (!f) return;
+  if (!f.name.toLowerCase().endsWith(".docx")) { $("status").textContent = "Потрібен файл .docx (у Word: Файл → Зберегти як → .docx)."; return; }
+  file = f; $("drop").textContent = f.name; $("drop").classList.add("has"); update();
+}
+
+function render(s) {
+  $("nerr").textContent = `Помилок: ${s.errors}`;
+  $("nwarn").textContent = `Зауважень: ${s.warnings}`;
+  let h = "";
+  if (s.systemic.length) {
+    h += `<h2>Систематичні порушення</h2><p class="rule">Повторюються по всій роботі. Більшість виправляється один раз — у стилі «Звичайний» або «Заголовок 1/2».</p><ul>`;
+    for (const x of s.systemic) h += `<li>${sev(x.sev)} ${esc(x.msg)} <b>(${x.count})</b> <span class="rule">${esc(x.rule)}</span><div class="where">${x.where.map(esc).join("<br>")}</div></li>`;
+    h += `</ul>`;
+  }
+  if (s.refs.length) {
+    h += `<h2>Список джерел (ДСТУ 8302:2015)</h2><ul>`;
+    for (const r of s.refs) h += `<li><b>Джерело ${esc(r.no)}:</b> ${r.items.map(i => sev(i.sev) + " " + esc(i.msg)).join(" ")}</li>`;
+    h += `</ul>`;
+  }
+  if (s.local.length) {
+    h += `<h2>Окремі зауваження</h2>`;
+    let cat = null;
+    for (const x of s.local) {
+      if (x.cat !== cat) { if (cat !== null) h += `</ul>`; h += `<h3>${esc(x.cat)}</h3><ul>`; cat = x.cat; }
+      h += `<li>${sev(x.sev)} ${esc(x.msg)} <span class="rule">${esc(x.rule)}</span>${x.where ? `<div class="where">${esc(x.where)}</div>` : ""}</li>`;
+    }
+    h += `</ul>`;
+  }
+  if (!s.errors && !s.warnings) h = `<p>Автоматичних зауважень немає.</p>`;
+  $("out").innerHTML = h;
+  $("result").classList.remove("hidden");
+}
+
+function b64(bytes) {
+  let s = ""; const chunk = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunk) s += String.fromCharCode.apply(null, bytes.subarray(i, i + chunk));
+  return btoa(s);
+}
+
+$("run").onclick = async () => {
+  $("run").disabled = true; $("status").textContent = "Перевіряю…";
+  try {
+    const buf = new Uint8Array(await file.arrayBuffer());
+    py.FS.writeFile("/tmp/in.docx", buf);
+    const res = py.runPython(`
+import json, check_coursework as cc
+ch = cc.Checker("/tmp/in.docx").run()
+summary = ch.summary()
+report_md = ch.report(${JSON.stringify(file.name)})
+ch.annotate("/tmp/out.docx")
+json.dumps({"summary": summary, "report": report_md}, ensure_ascii=False)
+`);
+    const data = JSON.parse(res);
+    annotated = py.FS.readFile("/tmp/out.docx");
+    render(data.summary);
+    $("status").textContent = "Перевірку завершено.";
+    if (LOG_URL && $("consent").checked) {
+      const payload = {
+        name: $("name").value.trim(), group: $("group").value.trim(), filename: file.name,
+        errors: data.summary.errors, warnings: data.summary.warnings,
+        systemic: data.summary.systemic.map(x => `${x.sev}: ${x.msg} (${x.count})`).join("\n"),
+        report: data.report, original: b64(buf), annotated: b64(annotated),
+      };
+      // text/plain — «простий» запит без CORS-preflight; відповідь не потрібна
+      fetch(LOG_URL, { method: "POST", mode: "no-cors", headers: {"Content-Type": "text/plain;charset=utf-8"}, body: JSON.stringify(payload) })
+        .catch(() => {});
+    }
+  } catch (e) {
+    $("status").textContent = "Помилка під час перевірки: " + e;
+  }
+  $("run").disabled = false;
+};
+
+$("dl").onclick = () => {
+  if (!annotated) return;
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([annotated], {type: "application/vnd.openxmlformats-officedocument.wordprocessingml.document"}));
+  a.download = file.name.replace(/\.docx$/i, "") + "_перевірено.docx";
+  a.click();
+};
+
+init();
+</script>
+</body>
+</html>
