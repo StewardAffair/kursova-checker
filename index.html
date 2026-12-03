@@ -42,18 +42,10 @@
   <p class="sub">ОК «Спеціалізація з програмування» · за методичними вказівками ЦК та ДСТУ 3008:2015 / 8302:2015</p>
 
   <div class="card">
-    <div class="row">
-      <div><label for="name">ПІБ <span class="rule">(за бажанням)</span></label><input id="name" type="text" autocomplete="name"></div>
-      <div><label for="group">Група <span class="rule">(за бажанням)</span></label><input id="group" type="text" placeholder="напр. 22ПР1"></div>
-    </div>
-    <label>Пояснювальна записка (.docx)</label>
+    <label style="margin-bottom:10px">Пояснювальна записка (.docx)</label>
     <div class="drop" id="drop">Перетягніть файл сюди або натисніть, щоб вибрати</div>
     <input id="file" type="file" accept=".docx" class="hidden">
-    <div class="consent">
-      <input id="consent" type="checkbox" checked>
-      <label for="consent" style="font-weight:400;margin:0">Файл і результат перевірки зберігаються у викладача, щоб звіряти точність автоматичної перевірки. Перевірка оформлення не впливає на оцінку.</label>
-    </div>
-    <button id="run" disabled>Перевірити</button>
+    <div style="margin-top:14px"><button id="run" disabled>Перевірити</button></div>
     <div id="status">Завантаження перевірки…</div>
   </div>
 
@@ -72,13 +64,13 @@
     </ul>
   </div>
 
-  <footer>Перевірка виконується у вашому браузері. Автоматична перевірка може помилятися — остаточне рішення за викладачем.</footer>
+  <footer>Завантажені файли зберігаються у викладача для звірки точності перевірки. Автоматична перевірка може помилятися — остаточне рішення за викладачем.</footer>
 </main>
 
 <script src="https://cdn.jsdelivr.net/pyodide/v0.27.2/full/pyodide.js"></script>
 <script>
 // ====== НАЛАШТУВАННЯ: адреса веб-застосунку Google Apps Script (див. README) ======
-const LOG_URL = "https://script.google.com/a/macros/onu.edu.ua/s/AKfycbyovcqEg8PNMABvlHexY0hHchDokV5IAcFhEpRo3eGzVAq2gNr3HIAgW8sCzcYLg_XqZQ/exec";   // напр. "https://script.google.com/macros/s/AKfy.../exec"
+const LOG_URL = "https://script.google.com/macros/s/AKfycbyovcqEg8PNMABvlHexY0hHchDokV5IAcFhEpRo3eGzVAq2gNr3HIAgW8sCzcYLg_XqZQ/exec";   // напр. "https://script.google.com/macros/s/AKfy.../exec"
 // =====================================================================================
 
 const $ = id => document.getElementById(id);
@@ -165,16 +157,25 @@ json.dumps({"summary": summary, "report": report_md}, ensure_ascii=False)
     annotated = py.FS.readFile("/tmp/out.docx");
     render(data.summary);
     $("status").textContent = "Перевірку завершено.";
-    if (LOG_URL && $("consent").checked) {
+    if (LOG_URL) {
       const payload = {
-        name: $("name").value.trim(), group: $("group").value.trim(), filename: file.name,
+        filename: file.name,
         errors: data.summary.errors, warnings: data.summary.warnings,
         systemic: data.summary.systemic.map(x => `${x.sev}: ${x.msg} (${x.count})`).join("\n"),
-        report: data.report, original: b64(buf), annotated: b64(annotated),
+        original: b64(buf), annotated: b64(annotated),
       };
-      // text/plain — «простий» запит без CORS-preflight; відповідь не потрібна
-      fetch(LOG_URL, { method: "POST", mode: "no-cors", headers: {"Content-Type": "text/plain;charset=utf-8"}, body: JSON.stringify(payload) })
-        .catch(() => {});
+      // text/plain — «простий» запит без CORS-preflight
+      $("status").textContent = "Перевірку завершено. Зберігаю результат у викладача…";
+      try {
+        const r = await fetch(LOG_URL, { method: "POST", headers: {"Content-Type": "text/plain;charset=utf-8"}, body: JSON.stringify(payload) });
+        const j = await r.json().catch(() => null);
+        $("status").textContent = j && j.ok ? "Перевірку завершено."
+          : "Перевірку завершено. Не вдалося зберегти у викладача: " + (j ? j.error : "HTTP " + r.status);
+      } catch (e) {
+        $("status").textContent = "Перевірку завершено. Не вдалося зв'язатися з журналом (" + e.message + "). Перевірте доступ «Будь-хто» у розгортанні.";
+      }
+    } else if (!LOG_URL) {
+      $("status").textContent = "Перевірку завершено. (Журнал не налаштовано: порожній LOG_URL.)";
     }
   } catch (e) {
     $("status").textContent = "Помилка під час перевірки: " + e;
