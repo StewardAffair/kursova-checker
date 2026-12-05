@@ -117,7 +117,7 @@ function render(s) {
   }
   if (s.refs.length) {
     h += `<h2>Список джерел (ДСТУ 8302:2015)</h2><ul>`;
-    for (const r of s.refs) h += `<li><b>Джерело ${esc(r.no)}:</b> ${r.items.map(i => sev(i.sev) + " " + esc(i.msg)).join(" ")}</li>`;
+    for (const r of s.refs) for (const i of r.items) h += `<li>${sev(i.sev)} ${esc(i.msg)} — <b>${esc(r.no)}</b></li>`;
     h += `</ul>`;
   }
   if (s.local.length) {
