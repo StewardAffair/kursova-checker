@@ -352,6 +352,19 @@ class Numbering:
         st = l.find(W("start")) if l is not None else None
         if st is not None:
             start = int(st.get(W("val")))
+        # перезапуск нумерації (lvlOverride/startOverride) — при першому використанні цього списку
+        if not hasattr(self, "_used"):
+            self._used = set()
+        if (nid, il) not in self._used:
+            self._used.add((nid, il))
+            num = self.overrides.get(nid)
+            for o in (num.findall(W("lvlOverride")) if num is not None else []):
+                so = o.find(W("startOverride"))
+                if int(o.get(W("ilvl"), 0)) == il and so is not None:
+                    start = int(so.get(W("val")))
+                    cnt[il] = start - 1
+                    for k in range(il + 1, 9):
+                        cnt[k] = 0
         cnt[il] = (cnt[il] + 1) if cnt[il] >= start else start
         for k in range(il + 1, 9):
             cnt[k] = 0
@@ -768,7 +781,8 @@ class Checker:
         self.check_soft_breaks()
         self.check_short_paragraphs()
         self.check_blank_lines()
-        self.check_front()
+        self.check_layout_extra()
+        # self.check_front()  # вимкнено: календарний план не обов'язково з нової сторінки
         return self
 
     # ---- порожні рядки: забагато поспіль / замість розриву сторінки
@@ -783,6 +797,67 @@ class Checker:
         while j < len(self.blocks) and self.blocks[j].kind == "p" and not self.blocks[j].text and not self.blocks[j].meta.get("img"):
             n += 1; j += 1
         return n
+
+    def check_layout_extra(self):
+        CH = "Заголовки, розділи, нумерація"
+        bl = self.blocks
+        nb = lambda j: next((k for k in range(j, len(bl)) if not (bl[k].kind == "p" and not bl[k].text and not bl[k].meta.get("img"))), None)
+        # 1) зміст: однакові відступи записів
+        ent = [b for b in bl if b.role == "toc_entry" and b.text]
+        if ent:
+            pos = lambda b: round(self.S.left_indent_cm(b.el) + max(self.S.first_indent_cm(b.el), 0), 2)
+            top = [b for b in ent if not re.match(r"\s*\d+\.\d", b.text)]
+            sub = [b for b in ent if re.match(r"\s*\d+\.\d", b.text)]
+            tp = {pos(b) for b in top}
+            if len(tp) > 1:
+                odd = [b for b in top if pos(b) != min(tp)]
+                self.add(WARN, "Зміст", "[Д]", f"Записи змісту з різним відступом: «{odd[0].text[:30]}» зсунуто відносно «{next(b for b in top if pos(b) == min(tp)).text[:30]}». Вирівняйте всі записи змісту по одному краю (краще — автоматичний зміст зі стилями «Зміст 1/2/3»).", odd[0])
+            sp = {pos(b) for b in sub}
+            if sub and top and (len(sp) > 1 or min(sp) != min(tp)):
+                self.add(WARN, "Зміст", "вимога ЦК", f"Підрозділи в змісті («{sub[0].text[:30]}») мають відступ {min(sp)} см — вирівнюйте їх по одному краю з розділами.", sub[0])
+        # 2) порожні рядки між абзацами тексту
+        gaps = [bl[i] for i in range(1, len(bl) - 1)
+                if bl[i].zone == "body" and bl[i].kind == "p" and not bl[i].text and not bl[i].meta.get("img")
+                and bl[i - 1].role == "text" and bl[i + 1].role == "text"]
+        if gaps:
+            self.add(WARN, CH, "[Д]", f"Порожні рядки між абзацами тексту ({len(gaps)} місць) — абзаци відділяються лише абзацним відступом, без порожніх рядків. Приберіть їх (порожній рядок лишається тільки після заголовка, перед/після рисунка й таблиці).", next((bl[k] for k in range(len(bl)) if bl[k] is gaps[0]), gaps[0]) and bl[bl.index(gaps[0]) - 1])
+        # 3) порожній рядок перед заголовком підрозділу — однаково по всій роботі
+        subs = [(i, b) for i, b in enumerate(bl) if b.role == "heading" and b.zone == "body" and b.meta["h"][0] == "sub"
+                and i > 0 and bl[i - 1].role != "heading" and not (self._empties_before(i) and i >= 2 and bl[i - 2].role == "heading")]
+        for i, b in subs:
+            if self._empties_before(i) == 0 and not self.new_page_before(i) and bl[i - 1].kind == "p" and self.S.space_before_pt(b.el) < 12 and self.S.space_after_pt(bl[i - 1].el) < 12:
+                self.add(WARN, CH, "вимога ЦК", f"Перед заголовком «{b.full[:45]}» немає порожнього рядка — відділяйте підрозділ від попереднього тексту одним порожнім рядком.", b)
+        # 4) заголовок може відірватися від тексту
+        loose = []
+        for i, b in enumerate(bl):
+            if b.role != "heading" or b.zone not in ("body", "refs", "app"):
+                continue
+            j = nb(i + 1)
+            if j is None:
+                continue
+            if any(bl[k].el.find(".//" + W("lastRenderedPageBreak")) is not None for k in range(i + 1, j + 1) if bl[k].kind == "p" and k == j and re.match(r"\s*$", "".join(bl[k].el.xpath("./w:r[w:lastRenderedPageBreak]/preceding-sibling::w:r//w:t/text()")))):
+                self.add(ERR, CH, "§4.16", f"Заголовок «{b.full[:45]}» залишився внизу сторінки, а текст почався з наступної. Увімкніть «Не відривати від наступного» для заголовка і порожнього рядка після нього.", b)
+                continue
+            empt = [bl[k] for k in range(i + 1, j) if bl[k].kind == "p"]
+            if empt and (not self.S.p_flag(b.el, "keepNext") or any(not self.S.p_flag(e.el, "keepNext") for e in empt)):
+                loose.append(b)
+        if loose:
+            self.add(WARN, CH, "§4.16", f"Заголовки можуть відірватися від тексту (внизу сторінки — заголовок, текст — на наступній): порожній рядок після заголовка не має «Не відривати від наступного» ({len(loose)} заголовків). Виділіть заголовок разом із порожнім рядком → Абзац → Положення на сторінці → «Не відривати від наступного». Перевірте внизу сторінок, напр. перед «{loose[0].full[:40]}».", loose[0])
+        # 5) кілька рисунків підряд без тексту
+        run_, i = [], 0
+        def flush(r):
+            if len(r) >= 3:
+                self.add(WARN, "Рисунки та підписи", "[Д]", f"{len(r)} рисунки поспіль без тексту між ними — кожен рисунок має супроводжуватися поясненням у тексті (що показано, на що звернути увагу).", r[0])
+        for b in bl:
+            if b.zone != "body":
+                continue
+            if b.role == "image" or b.meta.get("img"):
+                run_.append(b)
+            elif b.role in ("fig_caption",) or (b.kind == "p" and not b.text):
+                continue
+            else:
+                flush(run_); run_ = []
+        flush(run_)
 
     def check_blank_lines(self):
         C = "Заголовки, розділи, нумерація"
@@ -959,6 +1034,16 @@ class Checker:
             pg = s._sectPr.find(W("pgNumType"))
             if pg is not None and pg.get(W("start")) == "1" and si > 0:
                 self.add(WARN, C, "§4.7", f"Секція {si + 1}: нумерацію перезапущено з 1. Нумерація має бути наскрізною — титул, завдання і зміст входять до загального рахунку.")
+        # номер не ставиться на завданні та змісті (§4.7): якщо зміст у тій самій секції, що й ВСТУП, і там є номер — він видно
+        toc_b = next((b for b in self.blocks if b.role == "heading" and b.meta["h"][0] == "toc"), None)
+        body_b = next((b for b in self.blocks if b.zone == "body"), None)
+        if toc_b is not None and body_b is not None and toc_b.sec == body_b.sec and toc_b.sec < len(secs):
+            sec_ = secs[toc_b.sec]
+            hx = sec_.header._element.xml or ""
+            first_in_sec = next((b for b in self.blocks if b.sec == toc_b.sec and b.kind == "p" and b.text), None)
+            hidden = sec_.different_first_page_header_footer and first_in_sec is toc_b   # зміст — перша сторінка секції, номер прихований
+            if "PAGE" in hx and not hidden:
+                self.add(ERR, C, "§4.7", "Номер сторінки видно на змісті (і, ймовірно, на другій сторінці завдання): титул, завдання і зміст рахуються, але номер на них не ставиться. Вставте «Розрив розділу (з наступної сторінки)» перед ВСТУПОМ, вимкніть «Як у попередньому розділі» і приберіть номер з першого розділу.", toc_b)
         if secs and not secs[0].different_first_page_header_footer and "PAGE" in (secs[0].header._element.xml or ""):
             self.add(ERR, C, "§4.7", "На титульному аркуші відображається номер сторінки (увімкніть «Особливий колонтитул для першої сторінки»).")
         try:
@@ -1033,6 +1118,8 @@ class Checker:
                     self.add(ERR, C, "§4.13", f"Заголовок «{label}» має бути жирним.", b)
                 if al != "center":
                     self.add(ERR, C, "§4.13", f"Заголовок «{label}» має бути вирівняний по центру (зараз: {al}).", b)
+                if h[0] == "sec" and re.match(r"\s*РОЗДІЛ\s+\w+\.\s", text):
+                    self.add(WARN, C, "[Д] ДСТУ 3008", f"Після номера розділу крапка не ставиться: «{re.sub(r'(РОЗДІЛ\s+\w+)\.', r'\1', text)[:45]}».", b, mass=True)
                 if abs(self.S.first_indent_cm(b.el)) > 0.1 or abs(self.S.left_indent_cm(b.el)) > 0.1:
                     self.add(WARN, C, "§4.13", f"Заголовок «{label}» по центру не повинен мати абзацного відступу (зміщує центр).", b, mass=True)
                 if text.rstrip().endswith("."):
@@ -1130,7 +1217,8 @@ class Checker:
             or any(el.get(W("instr"), "").strip().upper().startswith("TOC") for el in self.doc.element.body.iter(W("fldSimple")))
         if not has_field:
             self.add(WARN, C, "[Д]", "Зміст набрано вручну. Рекомендовано автоматичний зміст (Посилання → Зміст) — тоді назви і номери сторінок завжди збігаються з текстом.", toc_head)
-        clean = lambda s: re.sub(r"[\s.…·]*\d+\s*$", "", norm(s)).strip(" .").lower().replace("’", "'").replace("ʼ", "'")
+        base = lambda s: norm(s).strip(" .…").lower().replace("’", "'").replace("ʼ", "'")
+        clean = lambda s: base(re.sub(r"[\s.…·]*\d+\s*$", "", norm(s)))       # пункт змісту: без номера сторінки
         toc = [clean(e.full) for e in entries]
         heads = []
         for b in self.blocks:
@@ -1143,9 +1231,9 @@ class Checker:
                     nx = self.next_nonempty(b.idx)
                     if nx is not None and nx.kind == "p" and nx.text and len(nx.text) < 150:
                         full = full + " " + nx.text
-                heads.append((clean(full), b))
+                heads.append((base(full), b))                                    # заголовок: цифри в кінці — частина назви
                 if full != b.full:
-                    heads.append((clean(b.full), b))
+                    heads.append((base(b.full), b))
         hs = {h for h, _ in heads}
         ts = set(toc)
         seen_b, missing = set(), []
@@ -1218,6 +1306,9 @@ class Checker:
             groups.append(cur)
         for g in groups:
             first = g[0]
+            m1 = re.match(r"^\s*(\d+)[).]\s", (first.label or "") + " ") or (None if first.label else re.match(r"^\s*(\d+)[).]\s", first.text))
+            if m1 and int(m1.group(1)) > 1:
+                self.add(WARN, C, "§4.14", f"Новий перелік починається з «{m1.group(1)})» — нумерація продовжилась з попереднього переліку. Правий клік на першому пункті → «Почати нумерацію з 1».", first)
             fmt, lt = self.S.numbering.info(first.meta.get("numpr")) if first.meta.get("numpr") else (None, None)
             manual = re.match(r"^\s*([–\-•·▪●]|[a-zа-я]\)|\d+\))\s", first.text)
             marker = (lt or "") if fmt else (manual.group(1) if manual else "")
@@ -1297,6 +1388,15 @@ class Checker:
                         pass     # кілька зображень одного рисунка
                     else:
                         missing += 1
+                # підпис усередині абзацу з рисунком — теж враховуємо в нумерації
+                for kind_, val in self._tokens(b.el):
+                    mm_ = re.match(rf"(?i)^(?:рисунок|рис\.)\s*([0-9]+|[{UP}])\.(\d+)", val or "") if kind_ == "T" else None
+                    if mm_:
+                        key_ = f"{mm_.group(1)}.{mm_.group(2)}"
+                        if key_ not in seen:
+                            seen[key_] = b
+                            last_by[mm_.group(1)] = max(last_by[mm_.group(1)], int(mm_.group(2)))
+                            figs.append((key_, b))
                 if above:
                     self.add(ERR, C, "§4.25", "Підпис стоїть над рисунком — за §4.25 підпис розміщується під рисунком, по центру.", b)
                 if missing:
@@ -1624,6 +1724,28 @@ class Checker:
             lnk = [r for r in runs if r["link"] and (r["color"] not in (None, "auto", "000000") or r["u"])]
             if lnk:
                 self.add(WARN, C, "§4.3", "Гіперпосилання синім/підкресленим — зробіть чорним без підкреслення (робота друкується).", b, mass=True)
+
+        # посилання на джерела: пунктуація [Д ДСТУ 8302]
+        CR = "Список використаних джерел"
+        for b in self.blocks:
+            if b.kind != "p" or b.zone != "body" or b.role not in ("text", "list"):
+                continue
+            t = b.text
+            if re.search(r"[.!?]\s*\[\d[^\]]*\]", t):
+                self.add(WARN, CR, "[Д] ДСТУ 8302", "Посилання на джерело стоїть після крапки («… розробку. [2]») — ставте його перед крапкою: «… розробку [2].»", b)
+            if re.search(r"\]\s*\[\d", t):
+                self.add(WARN, CR, "[Д] ДСТУ 8302", "Кілька посилань підряд «[2] [3]» — об'єднайте в одні дужки через крапку з комою: «[2; 3]».", b)
+            if re.search(r"\[\d+,\s*\d+\]", t):
+                self.add(WARN, CR, "[Д] ДСТУ 8302", "«[4, 5]» читається як «джерело 4, сторінка 5». Кілька джерел розділяйте крапкою з комою «[4; 5]», сторінку позначайте «[4, с. 5]».", b)
+            if re.search(r"[;,:]\s*\[\d[^\]]*\]\s*[;.]|\.\s*\[\d[^\]]*\]\s*\.", t):
+                self.add(WARN, CR, "[Д] ДСТУ 8302", "Подвійний розділовий знак навколо посилання («…; [7];», «…. [6].») — залиште один знак після посилання.", b)
+        # тире в назвах рисунків/таблиць/лістингів — однакове «–» (§4.21, 4.25)
+        CC = "Рисунки, таблиці, лістинги: назви"
+        for b in self.blocks:
+            if b.kind == "p" and b.role in ("fig_caption", "tbl_caption", "lst_caption"):
+                m = re.match(r"\s*(Рисунок|Таблиця|Лістинг|Продовження таблиці)\s+[\dА-Я.]+\s*([—-])\s", b.text)
+                if m:
+                    self.add(WARN, CC, "§4.21, 4.25", f"У назві «{b.text[:40]}» між номером і назвою стоїть «{m.group(2)}» — використовуйте коротке тире «–», як у зразку методички і в інших назвах.", b, mass=True)
 
     # ---- джерела
     def check_references(self):
