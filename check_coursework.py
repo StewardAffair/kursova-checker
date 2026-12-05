@@ -41,7 +41,9 @@ CFG = dict(
     min_sources=10,                                           # [Д]
     max_heading_depth=3,                                      # [Д] 1, 1.1, 1.1.1
     mass_comment_limit=3,   # скільки коментарів ставити для масових помилок форматування
-    systemic_min=3,         # однотипне порушення, що повторюється ≥ 3 разів, — у загальному коментарі зі списком місць;
+    table_cell_align="center",                                # вимога ЦК: текст у клітинках таблиці по центру
+    systemic_min=4,         # «стильове» порушення (шрифт, інтервал, вирівнювання, відступ), що повторюється > 3 разів, —
+                            # у загальному коментарі; усе інше — коментарем на місці;
                             # поодинокі — коментарем у тексті. Джерела — одним коментарем на заголовку списку.
 )
 RECOMMENDED_SECTIONS = ["ЗАГАЛЬНИЙ РОЗДІЛ", "ПРОЄКТУВАННЯ ПРОГРАМНОГО ЗАСОБУ",
@@ -1446,10 +1448,16 @@ class Checker:
                         self.add(WARN, C, "§4.17", "Перед назвою таблиці має бути порожній рядок.", prev, mass=True)
             # вміст таблиці
             sizes, lss = defaultdict(int), defaultdict(int)
+            bad_al, bad_ind, n_cells = 0, 0, 0
             for p_el in b.el.iter(W("p")):
                 t = p_text(p_el)
                 if not t.strip():
                     continue
+                n_cells += 1
+                if CFG.get("table_cell_align") and self.S.align(p_el) != CFG["table_cell_align"]:
+                    bad_al += 1
+                if abs(self.S.first_indent_cm(p_el)) > 0.1:
+                    bad_ind += 1
                 for r in p_el.iter(W("r")):
                     tt = "".join(x.text or "" for x in r.iter(W("t")))
                     if tt.strip():
@@ -1465,6 +1473,17 @@ class Checker:
                 (ls, rule) = max(lss.items(), key=lambda x: x[1])[0]
                 if rule != "auto" or abs(ls - CFG["table_line"]) > 0.06:
                     self.add(ERR, C, "§4.3", f"Міжрядковий інтервал у таблиці {ls}, потрібно 1,0.", anchor)
+            if bad_ind:
+                self.add(ERR, C, "§4.18, 4.21", f"У клітинках таблиці абзацний відступ ({bad_ind} з {n_cells}) — у таблиці відступ 0.", anchor)
+            if bad_al:
+                self.add(ERR, C, "вимога ЦК", f"Текст у клітинках таблиці не по центру ({bad_al} з {n_cells}) — вирівнюйте вміст таблиці по центру.", anchor)
+            # таблиця переходить на наступну сторінку (Word зберігає позначку розриву всередині рядка)
+            rows = b.el.findall(W("tr"))
+            split_at = next((k for k, r in enumerate(rows) if k > 0 and any(True for _ in r.iter(W("lastRenderedPageBreak")))), None)
+            if split_at is not None:
+                nm = re.match(r"(?i)^(?:таблиця|табл\.)\s*([0-9А-ЯA-Z]+\.\d+(?:\.\d+)?)", prev.text) if prev is not None and prev.kind == "p" else None
+                num = nm.group(1) if nm else "X.Y"
+                self.add(ERR, C, "§4.21", f"Таблиця переходить на наступну сторінку (з {split_at + 1}-го рядка), а продовження не позначене. Розділіть таблицю в місці переходу і над другою частиною напишіть «Продовження таблиці {num}» (по лівому краю); рядок заголовків повторіть.", anchor)
             nxt = self.blocks[i + 1] if i + 1 < len(self.blocks) else None
             lead_br = False
             if nxt is not None and nxt.kind == "p":
@@ -1473,8 +1492,7 @@ class Checker:
             if nxt is not None and nxt.kind == "p" and nxt.text and self.S.space_before_pt(nxt.el) < 12 and not lead_br:
                 self.add(WARN, C, "§4.17", "Після таблиці має бути порожній рядок.", nxt, mass=True)
             # повтор шапки при перенесенні
-            rows = b.el.findall(W("tr"))
-            if len(rows) > 12:
+            if len(rows) > 12 and split_at is None:
                 trpr = rows[0].find(W("trPr"))
                 if trpr is None or trpr.find(W("tblHeader")) is None:
                     self.add(WARN, C, "§4.21", "Велика таблиця: увімкніть «Повторювати рядок заголовка» і над продовженням пишіть «Продовження таблиці X.Y».", anchor)
@@ -1723,7 +1741,7 @@ class Checker:
             is_ref_entry = all(x["block"] is not None and x["block"].zone == "refs" and x["block"].role != "heading" for x in xs)
             if is_ref_entry:
                 refs.extend(xs)
-            elif len(xs) >= CFG["systemic_min"] and all(x["block"] is not None for x in xs):
+            elif len(xs) >= CFG["systemic_min"] and _style_fixable(xs[0]["msg"]) and all(x["block"] is not None for x in xs):
                 systemic.append(xs)
             else:
                 local.extend(xs)
@@ -1840,7 +1858,7 @@ class Checker:
                      "Більшість виправляється один раз у стилі («Звичайний», «Заголовок 1/2»).", ""]
             for xs in systemic:
                 x = xs[0]
-                k = 3 if _style_fixable(x["msg"]) else 10
+                k = 2
                 where = ", ".join(self._short_where(y["block"]) for y in xs[:k]) + (f" та ще {len(xs) - k}" if len(xs) > k else "")
                 lines.append(f"• {x['sev']} ({x['rule']}): {_generic(x['msg'])} [{len(xs)}; напр.: {where}]")
             comment(anchor, lines)
@@ -1867,7 +1885,7 @@ class Checker:
 
 def _style_fixable(msg):
     """Порушення, які виправляються один раз у стилі, — для них досить кількох прикладів місць."""
-    return bool(re.search(r"Шрифт |Кегль |Міжрядковий інтервал|вирівняно|Абзацний відступ|Відступ зліва|Інтервал перед/після|стилем|не відривати", msg))
+    return bool(re.search(r"^(Шрифт |Кегль |Міжрядковий інтервал \d|Текст вирівняно|Абзацний відступ \d|Відступ зліва|Інтервал перед/після)|стилем|не відривати|по центру не повинен", msg))
 
 
 def _generic(msg):
